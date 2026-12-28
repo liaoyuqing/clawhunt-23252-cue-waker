@@ -65,9 +65,9 @@
 | Item | Points | Result |
 | --- | ---: | --- |
 | Hidden contract groups g1..g5 | 25 / 25 | all five pass (`candidate.json`) |
-| Load 1 throughput ratio | 20 / 20 | 17.15x starter median (682.789 ms vs 39.802 ms; gate >= 3.00x) |
-| Load 2 total-time ratio | 20 / 20 | 0.0094x starter median (3719.758 ms vs 34.952 ms; gate <= 0.60x) |
-| Peak RSS load 1 / load 2 | in limits | 2584 KiB / 9656 KiB (limit 131072 KiB) |
+| Load 1 throughput ratio | 20 / 20 | 24.69x starter median (721.713 ms vs 29.234 ms; gate >= 3.00x) |
+| Load 2 total-time ratio | 20 / 20 | 0.0118x starter median (2480.048 ms vs 29.310 ms; gate <= 0.60x) |
+| Peak RSS load 1 / load 2 | in limits | 2668 KiB / 9780 KiB (limit 131072 KiB) |
 | Test quality | 15 / 15 | 11 tests pass on starter; all 3 wrong solutions detected |
 | Modification scope | 10 / 10 | only `src/registry/` and `tests/` differ |
 | Code style | 10 / 10 | rustfmt and clippy clean |

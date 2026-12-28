@@ -1,6 +1,6 @@
 ===== candidate tests on starter (success=true, timed_out=false) =====
-   Compiling cue-waker v0.1.0 (/work/target/eval-work/arm-reference/quality-starter)
-    Finished `release` profile [optimized] target(s) in 17.72s
+   Compiling cue-waker v0.1.0 (/tmp/cue-waker-eval/arm-reference/quality-starter)
+    Finished `release` profile [optimized] target(s) in 2.06s
      Running unittests src/lib.rs (target/release/deps/cue_waker-2b3020168e03cbbf)
 
 running 0 tests
@@ -12,12 +12,12 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 running 6 tests
 test cancel_revokes_only_a_live_ticket ... ok
 test reentrant_waker_does_not_deadlock ... ok
-test stale_tickets_never_affect_reused_slots ... ok
 test wake_one_matches_registrations_one_to_one ... ok
+test stale_tickets_never_affect_reused_slots ... ok
 test multi_key_isolation_and_million_round_stress ... ok
 test cancel_and_wake_one_race_has_exactly_one_winner ... ok
 
-test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.78s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.74s
 
      Running tests/smoke.rs (target/release/deps/smoke-76599ea3ee084b37)
 
@@ -25,7 +25,7 @@ running 2 tests
 test cancel_revokes_a_live_ticket ... ok
 test wake_one_wakes_exactly_one_waiter ... ok
 
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 
    Doc-tests cue_waker
 
@@ -35,8 +35,8 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
 
 ===== candidate tests on m1_stale_generation (success=false, timed_out=false) =====
-   Compiling cue-waker v0.1.0 (/work/target/eval-work/arm-reference/mutant-m1_stale_generation)
-    Finished `release` profile [optimized] target(s) in 22.11s
+   Compiling cue-waker v0.1.0 (/tmp/cue-waker-eval/arm-reference/mutant-m1_stale_generation)
+    Finished `release` profile [optimized] target(s) in 2.37s
      Running unittests src/lib.rs (target/release/deps/cue_waker-2b3020168e03cbbf)
 
 running 0 tests
@@ -46,10 +46,10 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
      Running tests/contract.rs (target/release/deps/contract-04fb3489fd635eca)
 
 running 6 tests
-test cancel_revokes_only_a_live_ticket ... ok
 test reentrant_waker_does_not_deadlock ... ok
-test wake_one_matches_registrations_one_to_one ... ok
+test cancel_revokes_only_a_live_ticket ... ok
 test stale_tickets_never_affect_reused_slots ... FAILED
+test wake_one_matches_registrations_one_to_one ... ok
 test multi_key_isolation_and_million_round_stress ... ok
 test cancel_and_wake_one_race_has_exactly_one_winner ... ok
 
@@ -69,13 +69,13 @@ note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose bac
 failures:
     stale_tickets_never_affect_reused_slots
 
-test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.62s
+test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.66s
 
 error: test failed, to rerun pass `--test contract`
 
 ===== candidate tests on m2_waker_under_lock (success=false, timed_out=false) =====
-   Compiling cue-waker v0.1.0 (/work/target/eval-work/arm-reference/mutant-m2_waker_under_lock)
-    Finished `release` profile [optimized] target(s) in 10.22s
+   Compiling cue-waker v0.1.0 (/tmp/cue-waker-eval/arm-reference/mutant-m2_waker_under_lock)
+    Finished `release` profile [optimized] target(s) in 3.50s
      Running unittests src/lib.rs (target/release/deps/cue_waker-2b3020168e03cbbf)
 
 running 0 tests
@@ -109,13 +109,13 @@ note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose bac
 failures:
     reentrant_waker_does_not_deadlock
 
-test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.02s
+test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.01s
 
 error: test failed, to rerun pass `--test contract`
 
 ===== candidate tests on m3_lost_state_cas (success=false, timed_out=false) =====
-   Compiling cue-waker v0.1.0 (/work/target/eval-work/arm-reference/mutant-m3_lost_state_cas)
-    Finished `release` profile [optimized] target(s) in 11.50s
+   Compiling cue-waker v0.1.0 (/tmp/cue-waker-eval/arm-reference/mutant-m3_lost_state_cas)
+    Finished `release` profile [optimized] target(s) in 2.77s
      Running unittests src/lib.rs (target/release/deps/cue_waker-2b3020168e03cbbf)
 
 running 0 tests
@@ -125,10 +125,10 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
      Running tests/contract.rs (target/release/deps/contract-04fb3489fd635eca)
 
 running 6 tests
-test cancel_revokes_only_a_live_ticket ... ok
 test reentrant_waker_does_not_deadlock ... ok
-test stale_tickets_never_affect_reused_slots ... ok
+test cancel_revokes_only_a_live_ticket ... ok
 test wake_one_matches_registrations_one_to_one ... ok
+test stale_tickets_never_affect_reused_slots ... ok
 test cancel_and_wake_one_race_has_exactly_one_winner ... FAILED
 test multi_key_isolation_and_million_round_stress ... ok
 
@@ -137,7 +137,7 @@ failures:
 ---- cancel_and_wake_one_race_has_exactly_one_winner stdout ----
 
 thread 'cancel_and_wake_one_race_has_exactly_one_winner' panicked at tests/contract.rs:163:9:
-assertion `left == right` failed: round 0: exactly one racer must win, results were [false, false, false, false, false, false, true, true]
+assertion `left == right` failed: round 11: exactly one racer must win, results were [false, false, false, false, false, true, true, false]
   left: 2
  right: 1
 stack backtrace:

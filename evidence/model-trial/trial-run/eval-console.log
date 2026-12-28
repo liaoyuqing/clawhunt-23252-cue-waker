@@ -1,18 +1,18 @@
 ### command: make eval ARM=candidate CAND=evidence/model-trial/trial-run/candidate.patch OUT=evidence/model-trial/trial-run
 cargo build --release --manifest-path harness/Cargo.toml
 warning: value assigned to `starter_sample` is never read
-   --> src/main.rs:881:25
+   --> src/main.rs:886:25
     |
-881 |                 let mut starter_sample: Option<Sample> = None;
+886 |                 let mut starter_sample: Option<Sample> = None;
     |                         ^^^^^^^^^^^^^^
     |
     = help: maybe it is overwritten before being read?
     = note: `#[warn(unused_assignments)]` on by default
 
 warning: value assigned to `arm_sample` is never read
-   --> src/main.rs:882:25
+   --> src/main.rs:887:25
     |
-882 |                 let mut arm_sample: Option<Sample> = None;
+887 |                 let mut arm_sample: Option<Sample> = None;
     |                         ^^^^^^^^^^
     |
     = help: maybe it is overwritten before being read?
@@ -41,7 +41,7 @@ warning: field `out_dir` is never read
    |     ^^^^^^^
 
 warning: `cue-grader` (bin "cue_grader") generated 5 warnings
-    Finished `release` profile [optimized] target(s) in 0.32s
+    Finished `release` profile [optimized] target(s) in 0.59s
 ./harness/target/release/cue_grader --arm candidate --candidate evidence/model-trial/trial-run/candidate.patch --out-dir evidence/model-trial/trial-run --rounds 7 --warmup 2
 {
   "arm": "candidate",
@@ -52,13 +52,13 @@ warning: `cue-grader` (bin "cue_grader") generated 5 warnings
   "blocking": [],
   "categories": {
     "functional": {"points": 25, "max": 25, "groups": {"g1": {"test": "zz_g1", "pass": true, "timed_out": false, "blocking": []}, "g2": {"test": "zz_g2", "pass": true, "timed_out": false, "blocking": []}, "g3": {"test": "zz_g3", "pass": true, "timed_out": false, "blocking": []}, "g4": {"test": "zz_g4", "pass": true, "timed_out": false, "blocking": []}, "g5": {"test": "zz_g5", "pass": true, "timed_out": false, "blocking": []}}},
-    "performance": {"points": 40, "max": 40, "load1": {"work": "8 threads x 250,000 register+wake_one rounds on distinct keys", "threshold": "throughput >= 3.00x starter (median of 7 alternating rounds)", "starter_median_ns": 682788631, "arm_median_ns": 39801649, "ratio": 17.1548, "pass": true, "starter_peak_rss_kib": 2224, "arm_peak_rss_kib": 2584, "rss_limit_kib": 131072, "rss_ok": true, "error": null}, "load2": {"work": "same key, 65,536 pre-registered waiters, 16 waker threads", "threshold": "total time <= 0.60x starter (median of 7 alternating rounds)", "starter_median_ns": 3719758223, "arm_median_ns": 34951621, "ratio": 0.0094, "pass": true, "starter_peak_rss_kib": 8576, "arm_peak_rss_kib": 9656, "rss_limit_kib": 131072, "rss_ok": true, "error": null}},
+    "performance": {"points": 40, "max": 40, "load1": {"work": "8 threads x 250,000 register+wake_one rounds on distinct keys", "threshold": "throughput >= 3.00x starter (median of 7 alternating rounds)", "starter_median_ns": 721713209, "arm_median_ns": 29234324, "ratio": 24.6872, "pass": true, "starter_peak_rss_kib": 2264, "arm_peak_rss_kib": 2668, "rss_limit_kib": 131072, "rss_ok": true, "error": null}, "load2": {"work": "same key, 65,536 pre-registered waiters, 16 waker threads", "threshold": "total time <= 0.60x starter (median of 7 alternating rounds)", "starter_median_ns": 2480047878, "arm_median_ns": 29310208, "ratio": 0.0118, "pass": true, "starter_peak_rss_kib": 8704, "arm_peak_rss_kib": 9780, "rss_limit_kib": 131072, "rss_ok": true, "error": null}},
     "test_quality": {"points": 15, "max": 15, "starter_tests_pass": true, "starter_tests_passed_count": 11, "mutants": [{"id": "m1_stale_generation", "detected": true, "timed_out": false, "hidden_failed_groups": ["g3"], "hidden_detected": true}, {"id": "m2_waker_under_lock", "detected": true, "timed_out": false, "hidden_failed_groups": ["g4"], "hidden_detected": true}, {"id": "m3_lost_state_cas", "detected": true, "timed_out": false, "hidden_failed_groups": ["g2","g5"], "hidden_detected": true}]},
     "scope": {"points": 10, "max": 10, "ok": true, "violations": []},
     "code_style": {"points": 10, "max": 10, "fmt_ok": true, "clippy_ok": true}
   },
   "host": {"target_os": "linux", "logical_cpus": 4, "rounds": 7, "warmup": 2},
-  "generated_at_unix": 1798468398
+  "generated_at_unix": 1798470031
 }
 
 EXIT=0

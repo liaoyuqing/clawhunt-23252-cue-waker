@@ -7,6 +7,8 @@ is typed in by hand.
 | File | What it records |
 | --- | --- |
 | `run-eval.sh` | Runs `make eval ARM=starter` and `make eval ARM=reference` in a 4-CPU, 4-GiB, offline container and writes `evidence/eval-console.log`. |
+| `run-everything.sh` | Runs `run-clean.sh`, `run-eval.sh full` and `run-trial.sh` in one container session; used to regenerate the evidence of the final tree. |
+| `run-trial.sh` | Grades the blind model-trial patch as `ARM=candidate` into `evidence/model-trial/trial-run/`. |
 | `run-clean.sh` | Copies `environment/` to a fresh temporary directory, then runs locked release build, tests, rustfmt check, clippy and the grader build, logging every exit code to `clean-environment.log`. |
 | `clean-environment.log` | Raw output of `run-clean.sh` inside `rust:1.85-bookworm` with 4 CPUs and 4 GiB. |
 | `requirements-round.md` | Requirement-side verification round: every acceptance criterion mapped to artifacts and evidence. |

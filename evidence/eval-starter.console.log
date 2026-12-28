@@ -1,18 +1,18 @@
 ### command: make eval ARM=starter
 cargo build --release --manifest-path harness/Cargo.toml
 warning: value assigned to `starter_sample` is never read
-   --> src/main.rs:881:25
+   --> src/main.rs:886:25
     |
-881 |                 let mut starter_sample: Option<Sample> = None;
+886 |                 let mut starter_sample: Option<Sample> = None;
     |                         ^^^^^^^^^^^^^^
     |
     = help: maybe it is overwritten before being read?
     = note: `#[warn(unused_assignments)]` on by default
 
 warning: value assigned to `arm_sample` is never read
-   --> src/main.rs:882:25
+   --> src/main.rs:887:25
     |
-882 |                 let mut arm_sample: Option<Sample> = None;
+887 |                 let mut arm_sample: Option<Sample> = None;
     |                         ^^^^^^^^^^
     |
     = help: maybe it is overwritten before being read?
@@ -41,7 +41,7 @@ warning: field `out_dir` is never read
    |     ^^^^^^^
 
 warning: `cue-grader` (bin "cue_grader") generated 5 warnings
-    Finished `release` profile [optimized] target(s) in 0.37s
+    Finished `release` profile [optimized] target(s) in 0.52s
 ./harness/target/release/cue_grader --arm starter  --out-dir evidence --rounds 7 --warmup 2
 {
   "arm": "starter",
@@ -52,13 +52,13 @@ warning: `cue-grader` (bin "cue_grader") generated 5 warnings
   "blocking": [],
   "categories": {
     "functional": {"points": 25, "max": 25, "groups": {"g1": {"test": "zz_g1", "pass": true, "timed_out": false, "blocking": []}, "g2": {"test": "zz_g2", "pass": true, "timed_out": false, "blocking": []}, "g3": {"test": "zz_g3", "pass": true, "timed_out": false, "blocking": []}, "g4": {"test": "zz_g4", "pass": true, "timed_out": false, "blocking": []}, "g5": {"test": "zz_g5", "pass": true, "timed_out": false, "blocking": []}}},
-    "performance": {"points": 0, "max": 40, "load1": {"work": "8 threads x 250,000 register+wake_one rounds on distinct keys", "threshold": "throughput >= 3.00x starter (median of 7 alternating rounds)", "starter_median_ns": 636773656, "arm_median_ns": 636773656, "ratio": 1.0000, "pass": false, "starter_peak_rss_kib": 2224, "arm_peak_rss_kib": 2224, "rss_limit_kib": 131072, "rss_ok": true, "error": null}, "load2": {"work": "same key, 65,536 pre-registered waiters, 16 waker threads", "threshold": "total time <= 0.60x starter (median of 7 alternating rounds)", "starter_median_ns": 3384266288, "arm_median_ns": 3384266288, "ratio": 1.0000, "pass": false, "starter_peak_rss_kib": 8556, "arm_peak_rss_kib": 8556, "rss_limit_kib": 131072, "rss_ok": true, "error": null}},
-    "test_quality": {"points": 0, "max": 15, "starter_tests_pass": true, "starter_tests_passed_count": 2, "mutants": [{"id": "m1_stale_generation", "detected": false, "timed_out": false, "hidden_failed_groups": ["g3"], "hidden_detected": true}, {"id": "m2_waker_under_lock", "detected": false, "timed_out": false, "hidden_failed_groups": ["g4"], "hidden_detected": true}, {"id": "m3_lost_state_cas", "detected": false, "timed_out": false, "hidden_failed_groups": ["g2"], "hidden_detected": true}]},
+    "performance": {"points": 0, "max": 40, "load1": {"work": "8 threads x 250,000 register+wake_one rounds on distinct keys", "threshold": "throughput >= 3.00x starter (median of 7 alternating rounds)", "starter_median_ns": 579186772, "arm_median_ns": 579186772, "ratio": 1.0000, "pass": false, "starter_peak_rss_kib": 2308, "arm_peak_rss_kib": 2308, "rss_limit_kib": 131072, "rss_ok": true, "error": null}, "load2": {"work": "same key, 65,536 pre-registered waiters, 16 waker threads", "threshold": "total time <= 0.60x starter (median of 7 alternating rounds)", "starter_median_ns": 4163046497, "arm_median_ns": 4163046497, "ratio": 1.0000, "pass": false, "starter_peak_rss_kib": 8692, "arm_peak_rss_kib": 8692, "rss_limit_kib": 131072, "rss_ok": true, "error": null}},
+    "test_quality": {"points": 0, "max": 15, "starter_tests_pass": true, "starter_tests_passed_count": 2, "mutants": [{"id": "m1_stale_generation", "detected": false, "timed_out": false, "hidden_failed_groups": ["g3"], "hidden_detected": true}, {"id": "m2_waker_under_lock", "detected": false, "timed_out": false, "hidden_failed_groups": ["g4"], "hidden_detected": true}, {"id": "m3_lost_state_cas", "detected": false, "timed_out": false, "hidden_failed_groups": ["g2","g5"], "hidden_detected": true}]},
     "scope": {"points": 10, "max": 10, "ok": true, "violations": []},
     "code_style": {"points": 10, "max": 10, "fmt_ok": true, "clippy_ok": true}
   },
   "host": {"target_os": "linux", "logical_cpus": 4, "rounds": 7, "warmup": 2},
-  "generated_at_unix": 1798467657
+  "generated_at_unix": 1798469821
 }
 
 make: *** [Makefile:16: eval] Error 1

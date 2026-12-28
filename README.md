@@ -203,9 +203,9 @@ Headline values from the recorded 4-CPU, 4-GiB, offline run:
 | Check | Starter | Reference |
 | --- | --- | --- |
 | Hidden contract groups g1..g5 | 25/25, all pass | 25/25, all pass |
-| Load 1 median (starter time / arm time) | 713.85 ms (ratio 1.00) | 86.30 ms, **8.27x** (gate 3.00x) |
-| Load 2 median (arm time / starter time) | 2910.41 ms (ratio 1.00) | 40.35 ms, **0.0139x** (gate 0.60x) |
-| Peak RSS load1 / load2 | 2188 / 8572 KiB | 37404 / 10204 KiB (limit 131072 KiB) |
+| Load 1 median (starter time / arm time) | 605.80 ms (ratio 1.00) | 95.54 ms, **6.34x** (gate 3.00x) |
+| Load 2 median (arm time / starter time) | 3746.83 ms (ratio 1.00) | 44.01 ms, **0.0117x** (gate 0.60x) |
+| Peak RSS load1 / load2 | 2308 / 8692 KiB | 37584 / 10312 KiB (limit 131072 KiB) |
 | Test quality | 0/15 | 15/15 (8 tests pass on starter; 3/3 wrong solutions detected) |
 | Scope / code style | 10/10, 10/10 (fmt and clippy clean) | 10/10, 10/10 (fmt and clippy clean) |
 | Performance points | 0/40 | 40/40 |
@@ -226,7 +226,7 @@ See `evidence/model-trial/README.md` for the protocol, model version, input
 summary, raw answer, patch, per-item score and rerun output. Headline: a blind
 run by DeepSeek V4.1 Flash, limited to `instruction.md` and the starter crate,
 scored **100/100 (exit 0)** in the 4-CPU / 4-GiB / offline image: hidden groups
-25/25, load 1 17.15x, load 2 0.0094x, peak RSS 2584/9656 KiB, 11 tests pass on
+25/25, load 1 24.69x, load 2 0.0118x, peak RSS 2668/9780 KiB, 11 tests pass on
 the starter and detect all three wrong solutions, scope and style clean.
 
 ## Verification

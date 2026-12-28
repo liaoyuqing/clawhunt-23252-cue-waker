@@ -607,7 +607,12 @@ fn main() {
     let root = root;
     let out_dir = out_dir.unwrap_or_else(|| root.join("evidence"));
     let _ = fs::create_dir_all(&out_dir);
-    let work = root.join("target").join("eval-work").join(format!("arm-{arm}"));
+    // Work outside the repository: the grader must also run from inside a git
+    // work tree (for example a fresh clone) where `git apply` resolves paths
+    // against the repository root instead of the crate directory.
+    let work = std::env::temp_dir()
+        .join("cue-waker-eval")
+        .join(format!("arm-{arm}"));
     if work.exists() {
         let _ = fs::remove_dir_all(&work);
     }

@@ -1,18 +1,18 @@
 ===== cargo fmt --check (success=true, timed_out=false) =====
 
 ===== cargo clippy --all-targets -- -D warnings (success=true, timed_out=false) =====
-    Checking cue-waker v0.1.0 (/work/target/eval-work/arm-candidate/crate)
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.97s
+    Checking cue-waker v0.1.0 (/tmp/cue-waker-eval/arm-candidate/crate)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.37s
 
 ===== cargo build --release (success=true, timed_out=false) =====
-   Compiling cue-waker v0.1.0 (/work/target/eval-work/arm-candidate/crate)
-    Finished `release` profile [optimized] target(s) in 0.81s
+   Compiling cue-waker v0.1.0 (/tmp/cue-waker-eval/arm-candidate/crate)
+    Finished `release` profile [optimized] target(s) in 0.68s
 
 ===== cargo build --release --bin cue_bench (success=true, timed_out=false) =====
-   Compiling cue-waker v0.1.0 (/work/target/eval-work/arm-candidate/crate)
-    Finished `release` profile [optimized] target(s) in 4.59s
+   Compiling cue-waker v0.1.0 (/tmp/cue-waker-eval/arm-candidate/crate)
+    Finished `release` profile [optimized] target(s) in 0.90s
 
 ===== starter bench build (success=true, timed_out=false) =====
-   Compiling cue-waker v0.1.0 (/work/target/eval-work/arm-candidate/bench-starter)
-    Finished `release` profile [optimized] target(s) in 5.68s
+   Compiling cue-waker v0.1.0 (/tmp/cue-waker-eval/arm-candidate/bench-starter)
+    Finished `release` profile [optimized] target(s) in 1.08s
 
