@@ -1,0 +1,92 @@
+### date (UTC)
+Mon Dec 28 14:14:59 UTC 2026
+### uname
+Linux b151b4a9b224 6.18.58.1-microsoft-standard-WSL2 #1 SMP PREEMPT_DYNAMIC Tue Oct 27 00:24:11 UTC 2026 x86_64 GNU/Linux
+### toolchain
+rustc 1.85.1 (4eb161250 2025-03-15)
+cargo 1.85.1 (d73d2caf9 2024-12-31)
+git version 2.39.5
+### cpus / memory
+32
+MemTotal:       16231608 kB
+MemFree:        10627380 kB
+MemAvailable:   13110268 kB
+### cargo build --release --locked
+   Compiling cue-waker v0.1.0 (/tmp/cue-clean/crate)
+    Finished `release` profile [optimized] target(s) in 0.55s
+EXIT=0
+### cargo test --release --locked
+   Compiling cue-waker v0.1.0 (/tmp/cue-clean/crate)
+    Finished `release` profile [optimized] target(s) in 0.78s
+     Running unittests src/lib.rs (target/release/deps/cue_waker-2b3020168e03cbbf)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/smoke.rs (target/release/deps/smoke-76599ea3ee084b37)
+
+running 2 tests
+test cancel_revokes_a_live_ticket ... ok
+test wake_one_wakes_exactly_one_waiter ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+   Doc-tests cue_waker
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+EXIT=0
+### cargo fmt --check
+EXIT=0
+### cargo clippy --all-targets -- -D warnings
+    Checking cue-waker v0.1.0 (/tmp/cue-clean/crate)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.43s
+EXIT=0
+### harness build
+   Compiling cue-grader v0.1.0 (/work/harness)
+warning: value assigned to `starter_sample` is never read
+   --> src/main.rs:881:25
+    |
+881 |                 let mut starter_sample: Option<Sample> = None;
+    |                         ^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` on by default
+
+warning: value assigned to `arm_sample` is never read
+   --> src/main.rs:882:25
+    |
+882 |                 let mut arm_sample: Option<Sample> = None;
+    |                         ^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+
+warning: constant `TOTAL_ROUNDS_LOAD1` is never used
+  --> src/main.rs:21:7
+   |
+21 | const TOTAL_ROUNDS_LOAD1: u64 = 2_000_000;
+   |       ^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` on by default
+
+warning: constant `WAITERS_LOAD2` is never used
+  --> src/main.rs:22:7
+   |
+22 | const WAITERS_LOAD2: u64 = 65_536;
+   |       ^^^^^^^^^^^^^
+
+warning: field `out_dir` is never read
+  --> src/main.rs:98:5
+   |
+96 | struct Ctx {
+   |        --- field in this struct
+97 |     root: PathBuf,
+98 |     out_dir: PathBuf,
+   |     ^^^^^^^
+
+warning: `cue-grader` (bin "cue_grader") generated 5 warnings
+    Finished `release` profile [optimized] target(s) in 11.58s
+EXIT=0

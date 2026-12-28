@@ -1,0 +1,12 @@
+diff --git a/src/registry/mod.rs b/src/registry/mod.rs
+index 36496dc..d81ab63 100644
+--- a/src/registry/mod.rs
++++ b/src/registry/mod.rs
+@@ -385,6 +385,7 @@ impl Registry {
+     /// Wakes at most one live waiter for `key`.
+     pub fn wake_one(&self, key: u64) -> bool {
+         let (shard, hash) = self.shard_for(key);
++        let _grow_guard = shard.grow.lock().unwrap();
+         let ks_ptr = shard.lookup(key, hash);
+         if ks_ptr.is_null() {
+             return false;

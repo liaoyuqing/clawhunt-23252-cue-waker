@@ -1,0 +1,19 @@
+[package]
+name = "cue-waker"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Cue async wait registry: single wake per live ticket across a shard-free key space."
+license = "MIT"
+publish = false
+
+[lib]
+name = "cue_waker"
+path = "src/lib.rs"
+
+[profile.release]
+opt-level = 3
+debug = false
+
+[profile.bench]
+inherits = "release"

@@ -1,0 +1,83 @@
+diff --git a/src/registry/mod.rs b/src/registry/mod.rs
+index 36496dc..aeb3035 100644
+--- a/src/registry/mod.rs
++++ b/src/registry/mod.rs
+@@ -391,59 +391,37 @@ impl Registry {
+         }
+         let ks = unsafe { &*ks_ptr };
+         loop {
+-            let arr = unsafe { &*ks.array.load(Ordering::Acquire) };
+-            let len = arr.len.load(Ordering::Acquire);
+-            let cur = ks.cursor.load(Ordering::Acquire);
++            let arr = unsafe { &*ks.array.load(Ordering::Relaxed) };
++            let len = arr.len.load(Ordering::Relaxed);
++            let cur = ks.cursor.load(Ordering::Relaxed);
+             if cur >= len {
+-                // A registration may have appended right after our first load.
+-                let arr2 = unsafe { &*ks.array.load(Ordering::Acquire) };
+-                if cur >= arr2.len.load(Ordering::Acquire) {
+-                    return false;
+-                }
+-                continue;
+-            }
+-            if ks
+-                .cursor
+-                .compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire)
+-                .is_err()
+-            {
+-                continue;
++                return false;
+             }
+-            let raw = arr.slots[cur as usize].load(Ordering::Acquire);
++            let raw = arr.slots[cur as usize].load(Ordering::Relaxed);
+             if raw == 0 {
++                ks.cursor.store(cur + 1, Ordering::Relaxed);
+                 continue;
+             }
+             let (idx, tag) = unpack(raw);
+             let slot = shard.slot(idx);
+-            let st = unsafe { (*slot).state.load(Ordering::Acquire) };
++            let st = unsafe { (*slot).state.load(Ordering::Relaxed) };
+             let generation = st >> 2;
+             if (generation & GEN_MASK) != tag || (st & 3) as u8 != WAITING {
++                ks.cursor.store(cur + 1, Ordering::Relaxed);
+                 continue;
+             }
+-            // The linearization point: only the thread that moves this exact
+-            // (slot, generation) from WAITING to WOKEN owns the waker.
+-            let expected = state_of(generation, WAITING);
+-            let claimed = state_of(generation, WOKEN);
+-            if unsafe {
+-                (*slot).state.compare_exchange(
+-                    expected,
+-                    claimed,
+-                    Ordering::AcqRel,
+-                    Ordering::Acquire,
+-                )
+-            }
+-            .is_err()
+-            {
+-                continue;
++            // Wrong: clone the waker, then claim with plain loads and stores.
++            let cloned = unsafe { (*(*slot).waker.get()).as_ref().map(|w| w.clone()) };
++            ks.cursor.store(cur + 1, Ordering::Relaxed);
++            unsafe {
++                (*slot)
++                    .state
++                    .store(state_of(generation, WOKEN), Ordering::Relaxed);
+             }
+-            let waker = unsafe { (*(*slot).waker.get()).take() };
+-            shard.release_slot(idx, slot, generation);
+-            match waker {
+-                Some(w) => {
+-                    w.wake();
+-                    return true;
+-                }
+-                None => return false,
++            if let Some(w) = cloned {
++                shard.release_slot(idx, slot, generation);
++                w.wake();
++                return true;
+             }
+         }
+     }

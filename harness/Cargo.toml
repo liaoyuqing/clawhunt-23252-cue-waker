@@ -1,0 +1,11 @@
+[package]
+name = "cue-grader"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "Offline grader for the cue-waker performance task."
+
+[[bin]]
+name = "cue_grader"
+path = "src/main.rs"

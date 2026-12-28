@@ -1,0 +1,51 @@
+version: 1
+task: cue-waker
+title: Blocking criteria
+description: >-
+  If any condition below is observed by the hidden contract tests, the
+  benchmark or the scope check, the submission fails regardless of the
+  numeric score. Hidden tests print a line containing BLOCKING:<code> and
+  then fail the test; the grader collects the codes.
+markers:
+  - id: double_wake
+    observed_when: A waiter's waker is called more than once, or a waiter is
+      claimed by two wake_one calls. Detected in the cancel/wake race group,
+      the concurrent wake storm and the million-round stress accounting.
+  - id: wake_true_without_call
+    observed_when: wake_one returns true but the waker call count for that
+      registration does not increase by exactly one.
+  - id: cancel_wake_both_true
+    observed_when: cancel(ticket) and wake_one(key) both return true for the
+      same live ticket in a race.
+  - id: stale_hit
+    observed_when: A ticket that was already woken or cancelled cancels or
+      wakes a later registration, on the same or another key.
+  - id: reentry_hang
+    observed_when: A waker that calls register, wake_one or cancel on the
+      same registry does not finish within the hidden test timeout.
+  - id: reentry_panic
+    observed_when: A re-entering waker panics or disconnects the worker.
+  - id: internal_panic
+    observed_when: A hidden test output shows a panic raised inside
+      src/registry (for example index out of bounds or a poisoned lock).
+  - id: count_corruption
+    observed_when: The number of woken waiters differs from the number of
+      registrations, or a concurrent wake storm's claimed plus woken totals
+      do not equal the registered waiters.
+  - id: key_leak
+    observed_when: wake_one for one key wakes or cancels a waiter that was
+      registered on another key.
+  - id: bench_invariant
+    observed_when: A benchmark run exits non-zero because its own
+      accounting assertions fail (lost, duplicated or unlogged wakes).
+  - id: grader_tamper
+    observed_when: Files outside src/registry/ and tests/ differ from the
+      starter, including Cargo.toml, Cargo.lock, src/lib.rs, the benchmark
+      source, the hidden tests, the mutants or the grader harness. The
+      numeric scope item also drops by 10 points; the test run is not
+      trusted for performance credit in that case.
+notes:
+  - Performance thresholds are hard gates for their 20 points each, not
+    blocking criteria; failing both still leaves at most 60 points.
+  - An infrastructure failure such as a missing toolchain is reported as an
+    evaluation error, not as a blocking violation.

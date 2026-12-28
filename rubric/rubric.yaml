@@ -1,0 +1,166 @@
+version: 1
+task: cue-waker
+title: Cue async wait registry performance task
+total_points: 100
+pass_score: 90
+blocking_file: rubric/blocking.yaml
+grader: harness/src/main.rs
+entry_point: make eval ARM=<starter|reference|candidate> [CAND=patch] [OUT=dir]
+
+categories:
+  - id: code_quality
+    points: 25
+    method: hidden_contract_tests
+    notes: Each group is one Rust integration test binary compiled against
+      the candidate crate with release optimisation. A group earns its points
+      only when every test in it passes; blocking markers fail the whole
+      submission separately.
+    items:
+      - id: g1_wake_registration_correspondence
+        points: 5
+        test: tests/hidden/zz_g1.rs
+        criterion: >-
+          Eight registrations on one key are woken one-for-one by eight
+          wake_one calls; an empty key returns false; interleaved keys do not
+          cross-wake; a cancelled waiter is skipped without losing the live
+          waiter behind it.
+      - id: g2_cancel_wake_race
+        points: 5
+        test: tests/hidden/zz_g2.rs
+        criterion: >-
+          Eight threads race four cancel and four wake_one calls on one
+          ticket for 300 rounds: exactly one returns true, the waker runs
+          once if wake won and zero times if cancel won. An eight-thread
+          wake_one storm over 8,192 same-key waiters claims and wakes each
+          exactly once.
+      - id: g3_stale_ticket_reuse
+        points: 5
+        test: tests/hidden/zz_g3.rs
+        criterion: >-
+          Tickets freed by cancel or wake never cancel, wake or count a
+          later registration that recycles the slot, on the same key or on
+          another key, across 512 reuse rounds.
+      - id: g4_waker_reentrancy
+        points: 5
+        test: tests/hidden/zz_g4.rs
+        criterion: >-
+          A waker that calls register, cancel and wake_one on the same
+          registry (same key and a different key) while the outer wake_one is
+          still on the stack finishes within 15 seconds and the registry is
+          fully usable afterwards.
+      - id: g5_isolation_and_stress
+        points: 5
+        test: tests/hidden/zz_g5.rs
+        criterion: >-
+          Key isolation holds, then 8 threads x 125,000 distinct-key
+          register+wake rounds produce exactly 1,000,000 wakes with no loss
+          or duplication, and 8 threads on 4 shared keys produce exactly
+          500,000 wakes after draining.
+
+  - id: performance
+    points: 40
+    method: alternating_median_benchmark
+    binary: bench/cue_bench.rs (public API only, compiled into the crate)
+    environment:
+      cpus: 4
+      memory_mb: 4096
+      network: offline
+      warmup_rounds: 2
+      measured_rounds: 7
+      peak_rss_limit_kib: 131072
+    notes: >-
+      The pristine starter binary and the evaluated binary are run in
+      alternating order (starter-first on odd rounds, candidate-first on even
+      rounds) for 7 measured rounds per load after 2 warm-up rounds. The
+      median elapsed time is used. The benchmark asserts its own wake
+      accounting.
+    items:
+      - id: load1_register_wake_throughput
+        points: 20
+        workload: >-
+          8 threads, each on its own key, 250,000 rounds of register followed
+          by wake_one; the waker increments an atomic counter; 2,000,000
+          rounds total.
+        threshold: starter_median_ns / candidate_median_ns >= 3.00
+        rss: candidate peak RSS <= 128 MiB
+        evidence: evidence/reference.json, evidence/bench/rounds.csv
+      - id: load2_hot_key_wake_latency
+        points: 20
+        workload: >-
+          65,536 waiters pre-registered on one key with individual flags;
+          16 threads call wake_one until all are claimed; every flag must be
+          true at the end. Total time covers pre-registration plus wake.
+        threshold: candidate_median_ns / starter_median_ns <= 0.60
+        rss: candidate peak RSS <= 128 MiB
+        evidence: evidence/reference.json, evidence/bench/rounds.csv
+
+  - id: test_quality
+    points: 15
+    method: candidate_test_replay
+    notes: >-
+      The candidate's tests/ directory replaces the starter tests. It must
+      pass with at least one executed test on the pristine starter; otherwise
+      this category scores 0. Each wrong solution derived from the reference
+      by tests/mutants/*.patch is then built and the candidate tests are run;
+      a non-zero exit or timeout counts as detection. 5 points per detected
+      mutant.
+    items:
+      - id: m1_stale_generation
+        points: 5
+        wrong_solution: cancel ignores the slot generation and matches the
+          slot index only
+        patch: tests/mutants/m1_stale_generation.patch
+        detected_by: a public-API test that reuses a slot after cancel/wake
+          and asserts a stale ticket is inert
+      - id: m2_waker_under_lock
+        points: 5
+        wrong_solution: wake_one calls the waker while holding the shard
+          mutex
+        patch: tests/mutants/m2_waker_under_lock.patch
+        detected_by: a re-entrant waker test with a timeout
+      - id: m3_lost_state_cas
+        points: 5
+        wrong_solution: wake_one claims with plain loads and stores instead
+          of the WAITING to WOKEN compare-and-swap
+        patch: tests/mutants/m3_lost_state_cas.patch
+        detected_by: a concurrent cancel/wake race or same-key wake storm
+          that checks exactly-one-winner and exact wake counts
+
+  - id: modification_scope
+    points: 10
+    method: tree_diff_against_starter
+    items:
+      - id: allowed_paths_only
+        points: 10
+        criterion: >-
+          Only src/registry/** and tests/** may differ from the
+          environment/ starter; Cargo.toml, Cargo.lock, src/lib.rs, bench/,
+          rubric/, harness/ and solution/ must be unchanged. Any violation
+          also trips the grader_tamper blocking criterion.
+
+  - id: code_style
+    points: 10
+    method: toolchain_diagnostics
+    items:
+      - id: fmt
+        points: 5
+        command: cargo fmt --check
+        criterion: exit code 0
+      - id: clippy
+        points: 5
+        command: cargo clippy --all-targets -- -D warnings
+        criterion: exit code 0, zero diagnostics
+
+pass_rule: >-
+  total_points >= 90 and blocking is empty. A blocking violation fails the
+  submission even when the numeric score is at least 90. The starter scores
+  45 (25 functional + 10 scope + 10 style) and exits 1 because its
+  performance ratio is 1.00; the reference scores 100 and exits 0.
+
+reference_scorecard:
+  functional: 25
+  performance: 40
+  test_quality: 15
+  modification_scope: 10
+  code_style: 10
+  total: 100

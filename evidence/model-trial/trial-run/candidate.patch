@@ -1,0 +1,744 @@
+diff --git a/src/registry/mod.rs b/src/registry/mod.rs
+index 4be64ec..45b983b 100644
+--- a/src/registry/mod.rs
++++ b/src/registry/mod.rs
+@@ -1,14 +1,21 @@
+-//! Starter registry: one global mutex, a linear-scan free-slot table and one
+-//! waiting queue per key. Correct, but every operation is serialized.
++//! Sharded wait registry.
++//!
++//! Keys are mapped to independent shards. A shard owns its slots and per-key
++//! FIFO queues behind one mutex, so operations on different shards proceed in
++//! parallel while all invariants for a single key stay easy to enforce.
++//! Wakers are always invoked after the shard guard has been dropped.
+ 
+ use std::collections::{HashMap, VecDeque};
+ use std::fmt;
+-use std::sync::Mutex;
++use std::sync::{Mutex, MutexGuard};
+ use std::task::Waker;
+ 
+ const FREE: u8 = 0;
+ const WAITING: u8 = 1;
+ 
++const SHARD_COUNT: usize = 4096;
++const SHARD_MASK: usize = SHARD_COUNT - 1;
++
+ /// Opaque handle to one registration.
+ #[derive(Clone, Copy)]
+ pub struct Ticket {
+@@ -40,14 +47,25 @@ struct Slot {
+     waker: Option<Waker>,
+ }
+ 
+-struct Inner {
++struct Shard {
+     slots: Vec<Slot>,
++    free: Vec<usize>,
+     queues: HashMap<u64, VecDeque<(usize, u64)>>,
+ }
+ 
++impl Shard {
++    fn new() -> Self {
++        Shard {
++            slots: Vec::new(),
++            free: Vec::new(),
++            queues: HashMap::new(),
++        }
++    }
++}
++
+ /// Wait registry shared by every task of the Cue runtime.
+ pub struct Registry {
+-    inner: Mutex<Inner>,
++    shards: Box<[Mutex<Shard>]>,
+ }
+ 
+ impl Default for Registry {
+@@ -56,14 +74,34 @@ impl Default for Registry {
+     }
+ }
+ 
++fn shard_for(key: u64) -> usize {
++    // SplitMix64 finalizer: consecutive or structured keys spread well across
++    // the fixed shard table.
++    let mut x = key.wrapping_add(0x9e37_79b9_7f4a_7c15);
++    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
++    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
++    x ^= x >> 31;
++    (x as usize) & SHARD_MASK
++}
++
+ impl Registry {
+     /// Creates an empty registry.
+     pub fn new() -> Self {
++        let mut shards = Vec::with_capacity(SHARD_COUNT);
++        for _ in 0..SHARD_COUNT {
++            shards.push(Mutex::new(Shard::new()));
++        }
+         Registry {
+-            inner: Mutex::new(Inner {
+-                slots: Vec::new(),
+-                queues: HashMap::new(),
+-            }),
++            shards: shards.into_boxed_slice(),
++        }
++    }
++
++    fn lock_shard(&self, key: u64) -> MutexGuard<'_, Shard> {
++        match self.shards[shard_for(key)].lock() {
++            Ok(guard) => guard,
++            // No user code runs while a shard guard is held, so a poisoned
++            // lock still protects a consistent table.
++            Err(poisoned) => poisoned.into_inner(),
+         }
+     }
+ 
+@@ -71,27 +109,19 @@ impl Registry {
+     ///
+     /// The registration becomes visible before this call returns.
+     pub fn register(&self, key: u64, waker: Waker) -> Ticket {
+-        let mut inner = self.inner.lock().unwrap();
+-        // Linear scan of the free-slot table: the first free slot wins.
+-        let mut free_index = None;
+-        for (i, slot) in inner.slots.iter().enumerate() {
+-            if slot.state == FREE {
+-                free_index = Some(i);
+-                break;
+-            }
+-        }
+-        let index = match free_index {
+-            Some(i) => {
+-                let slot = &mut inner.slots[i];
++        let mut shard = self.lock_shard(key);
++        let index = match shard.free.pop() {
++            Some(index) => {
++                let slot = &mut shard.slots[index];
+                 slot.key = key;
+                 slot.generation = slot.generation.wrapping_add(1);
+                 slot.state = WAITING;
+                 slot.waker = Some(waker);
+-                i
++                index
+             }
+             None => {
+-                let index = inner.slots.len();
+-                inner.slots.push(Slot {
++                let index = shard.slots.len();
++                shard.slots.push(Slot {
+                     key,
+                     generation: 1,
+                     state: WAITING,
+@@ -100,8 +130,8 @@ impl Registry {
+                 index
+             }
+         };
+-        let generation = inner.slots[index].generation;
+-        inner
++        let generation = shard.slots[index].generation;
++        shard
+             .queues
+             .entry(key)
+             .or_default()
+@@ -111,24 +141,33 @@ impl Registry {
+ 
+     /// Wakes at most one live waiter for `key`.
+     pub fn wake_one(&self, key: u64) -> bool {
+-        let mut inner = self.inner.lock().unwrap();
++        let mut shard = self.lock_shard(key);
+         let mut waker = None;
+-        let Inner { slots, queues } = &mut *inner;
+-        if let Some(queue) = queues.get_mut(&key) {
+-            while let Some((index, generation)) = queue.pop_front() {
+-                let slot = &mut slots[index];
+-                if slot.generation == generation && slot.state == WAITING {
+-                    waker = slot.waker.take();
+-                    slot.state = FREE;
+-                    slot.generation = slot.generation.wrapping_add(1);
+-                    break;
++        {
++            let Shard {
++                slots,
++                queues,
++                free,
++            } = &mut *shard;
++            if let Some(queue) = queues.get_mut(&key) {
++                while let Some((index, generation)) = queue.pop_front() {
++                    let Some(slot) = slots.get_mut(index) else {
++                        continue;
++                    };
++                    if slot.key == key && slot.generation == generation && slot.state == WAITING {
++                        waker = slot.waker.take();
++                        slot.state = FREE;
++                        free.push(index);
++                        break;
++                    }
+                 }
+             }
+         }
+-        drop(inner);
++        // The guard may be dropped after the local borrows above have ended.
++        drop(shard);
+         match waker {
+-            Some(w) => {
+-                w.wake();
++            Some(waker) => {
++                waker.wake();
+                 true
+             }
+             None => false,
+@@ -137,17 +176,21 @@ impl Registry {
+ 
+     /// Cancels a live ticket. Returns `true` only when the ticket was live.
+     pub fn cancel(&self, ticket: Ticket) -> bool {
+-        let mut inner = self.inner.lock().unwrap();
+-        let Some(slot) = inner.slots.get_mut(ticket.index) else {
+-            return false;
++        let mut shard = self.lock_shard(ticket.key);
++        let waker = match shard.slots.get_mut(ticket.index) {
++            Some(slot)
++                if slot.key == ticket.key
++                    && slot.generation == ticket.generation
++                    && slot.state == WAITING =>
++            {
++                let waker = slot.waker.take();
++                slot.state = FREE;
++                shard.free.push(ticket.index);
++                waker
++            }
++            _ => return false,
+         };
+-        if slot.key != ticket.key || slot.generation != ticket.generation || slot.state != WAITING {
+-            return false;
+-        }
+-        let waker = slot.waker.take();
+-        slot.state = FREE;
+-        slot.generation = slot.generation.wrapping_add(1);
+-        drop(inner);
++        drop(shard);
+         drop(waker);
+         true
+     }
+diff --git b/tests/contracts.rs b/tests/contracts.rs
+new file mode 100644
+index 0000000..0b2644f
+--- /dev/null
++++ b/tests/contracts.rs
+@@ -0,0 +1,517 @@
++//! Concurrency contract tests for the public registry API.
++
++use std::sync::atomic::{AtomicUsize, Ordering};
++use std::sync::{mpsc, Arc, Barrier};
++use std::task::{Wake, Waker};
++use std::thread;
++use std::time::Duration;
++
++use cue_waker::{Registry, Ticket};
++
++struct CountingWaker {
++    calls: Arc<AtomicUsize>,
++}
++
++impl Wake for CountingWaker {
++    fn wake(self: Arc<Self>) {
++        self.calls.fetch_add(1, Ordering::SeqCst);
++    }
++
++    fn wake_by_ref(self: &Arc<Self>) {
++        self.calls.fetch_add(1, Ordering::SeqCst);
++    }
++}
++
++fn counting_waker(calls: &Arc<AtomicUsize>) -> Waker {
++    Waker::from(Arc::new(CountingWaker {
++        calls: Arc::clone(calls),
++    }))
++}
++
++struct FlagWaker {
++    flags: Arc<Vec<AtomicUsize>>,
++    index: usize,
++}
++
++impl Wake for FlagWaker {
++    fn wake(self: Arc<Self>) {
++        self.flags[self.index].fetch_add(1, Ordering::SeqCst);
++    }
++
++    fn wake_by_ref(self: &Arc<Self>) {
++        self.flags[self.index].fetch_add(1, Ordering::SeqCst);
++    }
++}
++
++#[test]
++fn basic_register_wakes_exactly_one_per_call() {
++    let registry = Registry::new();
++    let calls = Arc::new(AtomicUsize::new(0));
++    for _ in 0..3 {
++        registry.register(11, counting_waker(&calls));
++    }
++
++    for expected in 1..=3 {
++        assert!(registry.wake_one(11));
++        assert_eq!(calls.load(Ordering::SeqCst), expected);
++    }
++    assert!(!registry.wake_one(11));
++    assert_eq!(calls.load(Ordering::SeqCst), 3);
++}
++
++#[test]
++fn cancel_and_wake_race_has_exactly_one_winner() {
++    const ROUNDS: usize = 4000;
++    const KEY: u64 = 0xfeed;
++
++    let registry = Arc::new(Registry::new());
++    let barrier = Arc::new(Barrier::new(3));
++    let calls = Arc::new(AtomicUsize::new(0));
++    let (ticket_tx, ticket_rx) = mpsc::channel::<Ticket>();
++    let (wake_tx, wake_rx) = mpsc::channel::<bool>();
++    let (cancel_tx, cancel_rx) = mpsc::channel::<bool>();
++
++    let wake_registry = Arc::clone(&registry);
++    let wake_barrier = Arc::clone(&barrier);
++    let wake_worker = thread::spawn(move || {
++        for _ in 0..ROUNDS {
++            let _ = wake_barrier.wait();
++            let won = wake_registry.wake_one(KEY);
++            wake_tx
++                .send(won)
++                .expect("main thread dropped wake result channel");
++        }
++    });
++
++    let cancel_registry = Arc::clone(&registry);
++    let cancel_barrier = Arc::clone(&barrier);
++    let cancel_worker = thread::spawn(move || {
++        for _ in 0..ROUNDS {
++            let ticket = ticket_rx
++                .recv()
++                .expect("main thread dropped the ticket channel");
++            let _ = cancel_barrier.wait();
++            let won = cancel_registry.cancel(ticket);
++            cancel_tx
++                .send(won)
++                .expect("main thread dropped cancel result channel");
++        }
++    });
++
++    let mut expected_wakes = 0;
++    for round in 0..ROUNDS {
++        let ticket = registry.register(KEY, counting_waker(&calls));
++        ticket_tx.send(ticket).expect("cancel worker exited");
++        let _ = barrier.wait();
++
++        let woke = wake_rx
++            .recv_timeout(Duration::from_secs(10))
++            .expect("wake worker stopped before reporting a result");
++        let cancelled = cancel_rx
++            .recv_timeout(Duration::from_secs(10))
++            .expect("cancel worker stopped before reporting a result");
++        assert!(
++            woke ^ cancelled,
++            "round {round}: wake={woke}, cancel={cancelled}"
++        );
++        if woke {
++            expected_wakes += 1;
++        }
++        assert_eq!(
++            calls.load(Ordering::SeqCst),
++            expected_wakes,
++            "round {round}: waker count diverged"
++        );
++    }
++
++    drop(ticket_tx);
++    wake_worker.join().expect("wake worker panicked");
++    cancel_worker.join().expect("cancel worker panicked");
++    assert!(!registry.wake_one(KEY));
++    assert_eq!(calls.load(Ordering::SeqCst), expected_wakes);
++}
++
++#[test]
++fn stale_tickets_are_inert_across_slot_reuse() {
++    const KEY: u64 = 7;
++    const OTHER_KEY: u64 = 8;
++
++    let registry = Registry::new();
++    let old_calls = Arc::new(AtomicUsize::new(0));
++    let mut stale = Vec::new();
++    for _ in 0..16 {
++        let ticket = registry.register(KEY, counting_waker(&old_calls));
++        assert!(registry.cancel(ticket));
++        stale.push(ticket);
++    }
++    assert_eq!(old_calls.load(Ordering::SeqCst), 0);
++
++    let fresh_calls = Arc::new(AtomicUsize::new(0));
++    let fresh = registry.register(KEY, counting_waker(&fresh_calls));
++    for old in &stale {
++        assert!(
++            !registry.cancel(*old),
++            "a stale ticket cancelled a later registration"
++        );
++    }
++    assert_eq!(fresh_calls.load(Ordering::SeqCst), 0);
++    assert!(registry.wake_one(KEY));
++    assert_eq!(fresh_calls.load(Ordering::SeqCst), 1);
++    assert_eq!(old_calls.load(Ordering::SeqCst), 0);
++    assert!(!registry.cancel(fresh));
++    assert!(!registry.wake_one(KEY));
++
++    // Reuse the slot for another key; old tickets must still be inert.
++    let other = registry.register(OTHER_KEY, counting_waker(&old_calls));
++    for old in &stale {
++        assert!(!registry.cancel(*old));
++    }
++    assert!(registry.wake_one(OTHER_KEY));
++    assert_eq!(old_calls.load(Ordering::SeqCst), 1);
++    assert!(!registry.cancel(other));
++    assert!(!registry.wake_one(OTHER_KEY));
++
++    // A ticket retired by wake_one, rather than cancel, is stale too.
++    let woken_calls = Arc::new(AtomicUsize::new(0));
++    let stale_woken = registry.register(KEY, counting_waker(&woken_calls));
++    assert!(registry.wake_one(KEY));
++    let replacement_calls = Arc::new(AtomicUsize::new(0));
++    let replacement = registry.register(KEY, counting_waker(&replacement_calls));
++    assert!(!registry.cancel(stale_woken));
++    assert_eq!(replacement_calls.load(Ordering::SeqCst), 0);
++    assert!(registry.wake_one(KEY));
++    assert_eq!(replacement_calls.load(Ordering::SeqCst), 1);
++    assert_eq!(woken_calls.load(Ordering::SeqCst), 1);
++    assert!(!registry.cancel(replacement));
++}
++
++struct ReentrantWaker {
++    registry: Arc<Registry>,
++    outer_calls: Arc<AtomicUsize>,
++    nested_calls: Arc<AtomicUsize>,
++    key: u64,
++}
++
++impl Wake for ReentrantWaker {
++    fn wake(self: Arc<Self>) {
++        let nested = self
++            .registry
++            .register(self.key, counting_waker(&self.nested_calls));
++        assert!(self.registry.wake_one(self.key));
++        assert!(!self.registry.cancel(nested));
++
++        let cancelled = self
++            .registry
++            .register(self.key, counting_waker(&self.nested_calls));
++        assert!(self.registry.cancel(cancelled));
++
++        let other_key = self.key.wrapping_add(1);
++        let other = self
++            .registry
++            .register(other_key, counting_waker(&self.nested_calls));
++        assert!(self.registry.wake_one(other_key));
++        assert!(!self.registry.cancel(other));
++
++        self.outer_calls.fetch_add(1, Ordering::SeqCst);
++    }
++}
++
++#[test]
++fn waker_may_reenter_register_wake_one_and_cancel() {
++    let registry = Arc::new(Registry::new());
++    let outer_calls = Arc::new(AtomicUsize::new(0));
++    let nested_calls = Arc::new(AtomicUsize::new(0));
++    let key = 41;
++
++    let waker = Waker::from(Arc::new(ReentrantWaker {
++        registry: Arc::clone(&registry),
++        outer_calls: Arc::clone(&outer_calls),
++        nested_calls: Arc::clone(&nested_calls),
++        key,
++    }));
++    registry.register(key, waker);
++
++    let wake_registry = Arc::clone(&registry);
++    let (result_tx, result_rx) = mpsc::channel::<bool>();
++    let worker = thread::spawn(move || {
++        let woke = wake_registry.wake_one(key);
++        result_tx
++            .send(woke)
++            .expect("main thread dropped wake result channel");
++    });
++
++    let woke = result_rx
++        .recv_timeout(Duration::from_secs(3))
++        .expect("wake_one deadlocked while a waker re-entered the registry");
++    assert!(woke);
++    worker.join().expect("wake worker panicked");
++
++    assert_eq!(outer_calls.load(Ordering::SeqCst), 1);
++    assert_eq!(nested_calls.load(Ordering::SeqCst), 2);
++    assert!(!registry.wake_one(key));
++    assert!(!registry.wake_one(key + 1));
++}
++
++#[test]
++fn concurrent_wake_one_has_a_single_winner() {
++    const ROUNDS: usize = 8000;
++    const WORKERS: usize = 8;
++    const KEY: u64 = 0x1234;
++
++    let registry = Arc::new(Registry::new());
++    let barrier = Arc::new(Barrier::new(WORKERS + 1));
++    let calls = Arc::new(AtomicUsize::new(0));
++    let (result_tx, result_rx) = mpsc::channel::<bool>();
++    let mut workers = Vec::with_capacity(WORKERS);
++
++    for _ in 0..WORKERS {
++        let wake_registry = Arc::clone(&registry);
++        let wake_barrier = Arc::clone(&barrier);
++        let result_tx = result_tx.clone();
++        workers.push(thread::spawn(move || {
++            for _ in 0..ROUNDS {
++                let _ = wake_barrier.wait();
++                let won = wake_registry.wake_one(KEY);
++                result_tx
++                    .send(won)
++                    .expect("main thread dropped wake result channel");
++            }
++        }));
++    }
++    drop(result_tx);
++
++    let mut expected_wakes = 0;
++    for round in 0..ROUNDS {
++        registry.register(KEY, counting_waker(&calls));
++        let _ = barrier.wait();
++
++        let mut winners = 0;
++        for _ in 0..WORKERS {
++            let won = result_rx
++                .recv_timeout(Duration::from_secs(10))
++                .expect("a wake worker stopped before reporting a result");
++            if won {
++                winners += 1;
++            }
++        }
++        assert_eq!(
++            winners, 1,
++            "round {round}: {winners} wake_one calls claimed one waiter"
++        );
++        expected_wakes += winners;
++        assert_eq!(
++            calls.load(Ordering::SeqCst),
++            expected_wakes,
++            "round {round}: true wake_one count did not match waker calls"
++        );
++        assert!(
++            !registry.wake_one(KEY),
++            "round {round}: a waiter remained after the single claim"
++        );
++    }
++
++    for worker in workers {
++        worker.join().expect("wake worker panicked");
++    }
++    assert_eq!(expected_wakes, ROUNDS);
++}
++
++#[test]
++fn hot_key_mass_wakes_hit_every_waiter_exactly_once() {
++    const WAITERS: usize = 8192;
++    const WAKERS: usize = 16;
++    const KEY: u64 = 0xbeef;
++
++    let registry = Arc::new(Registry::new());
++    let flags: Arc<Vec<AtomicUsize>> = Arc::new(
++        (0..WAITERS)
++            .map(|_| AtomicUsize::new(0))
++            .collect::<Vec<_>>(),
++    );
++    for index in 0..WAITERS {
++        let waker = Waker::from(Arc::new(FlagWaker {
++            flags: Arc::clone(&flags),
++            index,
++        }));
++        registry.register(KEY, waker);
++    }
++
++    let start = Arc::new(Barrier::new(WAKERS));
++    let calls_per_waker = WAITERS / WAKERS;
++    let mut workers = Vec::with_capacity(WAKERS);
++    for _ in 0..WAKERS {
++        let wake_registry = Arc::clone(&registry);
++        let start = Arc::clone(&start);
++        workers.push(thread::spawn(move || {
++            let _ = start.wait();
++            let mut wins = 0;
++            for _ in 0..calls_per_waker {
++                if wake_registry.wake_one(KEY) {
++                    wins += 1;
++                }
++            }
++            wins
++        }));
++    }
++
++    let total_wins: usize = workers
++        .into_iter()
++        .map(|worker| worker.join().expect("wake worker panicked"))
++        .sum();
++    assert_eq!(total_wins, WAITERS);
++    for (index, flag) in flags.iter().enumerate() {
++        assert_eq!(
++            flag.load(Ordering::SeqCst),
++            1,
++            "waiter {index} was woken the wrong number of times"
++        );
++    }
++    assert!(!registry.wake_one(KEY));
++}
++
++#[test]
++fn cancel_and_wake_stress_keeps_one_outcome_per_ticket() {
++    const WAITERS: usize = 4096;
++    const CANCEL_WORKERS: usize = 8;
++    const WAKE_WORKERS: usize = 8;
++    const KEY: u64 = 0x5eed;
++
++    let registry = Arc::new(Registry::new());
++    let flags: Arc<Vec<AtomicUsize>> = Arc::new(
++        (0..WAITERS)
++            .map(|_| AtomicUsize::new(0))
++            .collect::<Vec<_>>(),
++    );
++    let mut tickets = Vec::with_capacity(WAITERS);
++    for index in 0..WAITERS {
++        let waker = Waker::from(Arc::new(FlagWaker {
++            flags: Arc::clone(&flags),
++            index,
++        }));
++        tickets.push(registry.register(KEY, waker));
++    }
++
++    let tickets = Arc::new(tickets);
++    let cancel_results: Arc<Vec<AtomicUsize>> = Arc::new(
++        (0..WAITERS)
++            .map(|_| AtomicUsize::new(0))
++            .collect::<Vec<_>>(),
++    );
++    let resolved = Arc::new(AtomicUsize::new(0));
++    let start = Arc::new(Barrier::new(CANCEL_WORKERS + WAKE_WORKERS));
++    let mut workers = Vec::with_capacity(CANCEL_WORKERS + WAKE_WORKERS);
++
++    for worker in 0..CANCEL_WORKERS {
++        let registry = Arc::clone(&registry);
++        let tickets = Arc::clone(&tickets);
++        let cancel_results = Arc::clone(&cancel_results);
++        let resolved = Arc::clone(&resolved);
++        let start = Arc::clone(&start);
++        workers.push(thread::spawn(move || {
++            let _ = start.wait();
++            let per_worker = WAITERS / CANCEL_WORKERS;
++            let begin = worker * per_worker;
++            for index in begin..begin + per_worker {
++                if registry.cancel(tickets[index]) {
++                    cancel_results[index].store(1, Ordering::SeqCst);
++                    resolved.fetch_add(1, Ordering::SeqCst);
++                }
++            }
++        }));
++    }
++
++    for _ in 0..WAKE_WORKERS {
++        let registry = Arc::clone(&registry);
++        let resolved = Arc::clone(&resolved);
++        let start = Arc::clone(&start);
++        workers.push(thread::spawn(move || {
++            let _ = start.wait();
++            while resolved.load(Ordering::SeqCst) < WAITERS {
++                if registry.wake_one(KEY) {
++                    let previous = resolved.fetch_add(1, Ordering::SeqCst);
++                    assert!(previous < WAITERS, "too many live waiters were claimed");
++                }
++            }
++        }));
++    }
++
++    for worker in workers {
++        worker.join().expect("cancel/wake worker panicked");
++    }
++
++    let mut woken = 0;
++    let mut cancelled = 0;
++    for index in 0..WAITERS {
++        let wake_count = flags[index].load(Ordering::SeqCst);
++        let cancel_count = cancel_results[index].load(Ordering::SeqCst);
++        assert_eq!(
++            wake_count + cancel_count,
++            1,
++            "ticket {index}: wakes={wake_count}, cancels={cancel_count}"
++        );
++        woken += wake_count;
++        cancelled += cancel_count;
++    }
++    assert_eq!(woken + cancelled, WAITERS);
++    assert_eq!(resolved.load(Ordering::SeqCst), WAITERS);
++    assert!(!registry.wake_one(KEY));
++}
++
++#[test]
++fn keys_are_isolated() {
++    let registry = Registry::new();
++    let a_calls = Arc::new(AtomicUsize::new(0));
++    let b_calls = Arc::new(AtomicUsize::new(0));
++
++    registry.register(100, counting_waker(&a_calls));
++    registry.register(100, counting_waker(&a_calls));
++    let b = registry.register(101, counting_waker(&b_calls));
++
++    assert!(registry.wake_one(100));
++    assert_eq!(a_calls.load(Ordering::SeqCst), 1);
++    assert_eq!(b_calls.load(Ordering::SeqCst), 0);
++    assert!(!registry.wake_one(200));
++    assert_eq!(b_calls.load(Ordering::SeqCst), 0);
++
++    assert!(registry.wake_one(101));
++    assert_eq!(b_calls.load(Ordering::SeqCst), 1);
++    assert!(!registry.wake_one(101));
++    assert!(registry.wake_one(100));
++    assert_eq!(a_calls.load(Ordering::SeqCst), 2);
++    assert!(!registry.wake_one(100));
++    assert!(!registry.cancel(b));
++}
++
++#[test]
++fn multi_key_register_wake_stress() {
++    const THREADS: usize = 8;
++    const ROUNDS: usize = 20_000;
++
++    let registry = Arc::new(Registry::new());
++    let start = Arc::new(Barrier::new(THREADS));
++    let mut workers = Vec::with_capacity(THREADS);
++
++    for id in 0..THREADS {
++        let thread_registry = Arc::clone(&registry);
++        let thread_start = Arc::clone(&start);
++        workers.push(thread::spawn(move || {
++            let key = 1000 + id as u64;
++            let calls = Arc::new(AtomicUsize::new(0));
++            let _ = thread_start.wait();
++            for _ in 0..ROUNDS {
++                let ticket = thread_registry.register(key, counting_waker(&calls));
++                assert!(thread_registry.wake_one(key));
++                assert!(!thread_registry.cancel(ticket));
++            }
++            assert_eq!(calls.load(Ordering::SeqCst), ROUNDS);
++            assert!(!thread_registry.wake_one(key));
++        }));
++    }
++
++    for worker in workers {
++        worker.join().expect("multi-key worker panicked");
++    }
++    for id in 0..THREADS {
++        assert!(!registry.wake_one(1000 + id as u64));
++    }
++}

@@ -1,0 +1,7 @@
+{
+  "mutants": [
+    {"id": "m1_stale_generation", "patch": "tests/mutants/m1_stale_generation.patch", "bug": "cancel ignores the slot generation and compares the slot index only", "hidden_failed_groups": ["g3"], "hidden_detected": true, "candidate_tests_detected": true, "candidate_tests_timed_out": false},
+    {"id": "m2_waker_under_lock", "patch": "tests/mutants/m2_waker_under_lock.patch", "bug": "wake_one calls the waker while holding the shard mutex", "hidden_failed_groups": ["g4"], "hidden_detected": true, "candidate_tests_detected": true, "candidate_tests_timed_out": false},
+    {"id": "m3_lost_state_cas", "patch": "tests/mutants/m3_lost_state_cas.patch", "bug": "wake_one claims with plain loads and stores instead of the WAITING to WOKEN CAS", "hidden_failed_groups": ["g2","g5"], "hidden_detected": true, "candidate_tests_detected": true, "candidate_tests_timed_out": false}
+  ]
+}

@@ -1,0 +1,14 @@
+diff --git a/src/registry/mod.rs b/src/registry/mod.rs
+index 36496dc..83b5bcb 100644
+--- a/src/registry/mod.rs
++++ b/src/registry/mod.rs
+@@ -454,7 +454,8 @@ impl Registry {
+         let slot = shard.slot(ticket.index);
+         let st = unsafe { (*slot).state.load(Ordering::Acquire) };
+         let generation = st >> 2;
+-        if generation != ticket.generation || (st & 3) as u8 != WAITING {
++        let _ = ticket.generation;
++        if (st & 3) as u8 != WAITING {
+             return false;
+         }
+         let expected = state_of(generation, WAITING);

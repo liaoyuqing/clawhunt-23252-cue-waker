@@ -1,0 +1,848 @@
+diff --git a/src/registry/mod.rs b/src/registry/mod.rs
+index 4be64ec..36496dc 100644
+--- a/src/registry/mod.rs
++++ b/src/registry/mod.rs
+@@ -1,13 +1,52 @@
+-//! Starter registry: one global mutex, a linear-scan free-slot table and one
+-//! waiting queue per key. Correct, but every operation is serialized.
++//! Sharded registry: registration takes a shard mutex for a short publish
++//! step; `wake_one` and `cancel` are lock-free and only take a single CAS on
++//! the slot's tagged state. Wakers always run outside every internal lock.
+ 
+-use std::collections::{HashMap, VecDeque};
++use std::cell::UnsafeCell;
++use std::collections::HashMap;
+ use std::fmt;
++use std::ptr;
++use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
+ use std::sync::Mutex;
+ use std::task::Waker;
+ 
++const SHARDS: usize = 256;
++const BUCKETS: usize = 64;
++const PAGE_SLOTS: usize = 256;
++const MAX_PAGES: usize = 1024;
++const INITIAL_CAP: usize = 4;
++
+ const FREE: u8 = 0;
+ const WAITING: u8 = 1;
++const WOKEN: u8 = 2;
++const CANCELLED: u8 = 3;
++
++const GEN_MASK: u64 = (1u64 << 40) - 1;
++
++#[inline]
++fn pack(idx: usize, gen: u64) -> u64 {
++    (((idx as u64) + 1) << 40) | (gen & GEN_MASK)
++}
++
++#[inline]
++fn unpack(v: u64) -> (usize, u64) {
++    (((v >> 40) - 1) as usize, v & GEN_MASK)
++}
++
++#[inline]
++fn state_of(gen: u64, state: u8) -> u64 {
++    (gen << 2) | state as u64
++}
++
++#[inline]
++fn mix(mut k: u64) -> u64 {
++    k = k.wrapping_mul(0x9E37_79B9_7F4A_7C15);
++    k ^= k >> 30;
++    k = k.wrapping_mul(0xBF58_476D_1CE4_E5B9);
++    k ^= k >> 27;
++    k = k.wrapping_mul(0x94D0_49BB_1331_11EB);
++    k ^ (k >> 31)
++}
+ 
+ /// Opaque handle to one registration.
+ #[derive(Clone, Copy)]
+@@ -17,37 +56,264 @@ pub struct Ticket {
+     generation: u64,
+ }
+ 
+-impl Ticket {
+-    fn new(key: u64, index: usize, generation: u64) -> Self {
+-        Ticket {
+-            key,
+-            index,
+-            generation,
+-        }
+-    }
+-}
+-
+ impl fmt::Debug for Ticket {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         f.write_str("Ticket { .. }")
+     }
+ }
+ 
++/// One reusable waiter slot. `state` packs `(generation << 2) | state` so a
++/// stale reference can never win a CAS on a slot that was recycled.
+ struct Slot {
++    state: AtomicU64,
++    next: AtomicU64,
++    waker: UnsafeCell<Option<Waker>>,
++}
++
++impl Slot {
++    fn new() -> Self {
++        Slot {
++            state: AtomicU64::new(state_of(0, FREE)),
++            next: AtomicU64::new(0),
++            waker: UnsafeCell::new(None),
++        }
++    }
++}
++
++/// Append-only entry table of one key. A position is claimed exactly once by
++/// advancing `KeyState::cursor`; the table is replaced (never freed in place)
++/// when it grows, so readers of an older table stay valid.
++struct EntryArray {
++    cap: usize,
++    len: AtomicU32,
++    slots: Box<[AtomicU64]>,
++}
++
++impl EntryArray {
++    fn new(cap: usize) -> *mut EntryArray {
++        let slots: Vec<AtomicU64> = (0..cap).map(|_| AtomicU64::new(0)).collect();
++        Box::into_raw(Box::new(EntryArray {
++            cap,
++            len: AtomicU32::new(0),
++            slots: slots.into_boxed_slice(),
++        }))
++    }
++}
++
++struct KeyState {
+     key: u64,
+-    generation: u64,
+-    state: u8,
+-    waker: Option<Waker>,
++    bucket_next: AtomicPtr<KeyState>,
++    array: AtomicPtr<EntryArray>,
++    cursor: AtomicU32,
++}
++
++impl KeyState {
++    fn new(key: u64) -> *mut KeyState {
++        Box::into_raw(Box::new(KeyState {
++            key,
++            bucket_next: AtomicPtr::new(ptr::null_mut()),
++            array: AtomicPtr::new(EntryArray::new(INITIAL_CAP)),
++            cursor: AtomicU32::new(0),
++        }))
++    }
++}
++
++struct ShardGrow {
++    key_map: HashMap<u64, *mut KeyState>,
++    keys: Vec<*mut KeyState>,
++    pages: Vec<*mut Slot>,
++    retired: Vec<*mut EntryArray>,
++}
++
++struct Shard {
++    grow: Mutex<ShardGrow>,
++    pool: AtomicU64,
++    buckets: Box<[AtomicPtr<KeyState>]>,
++    pages: Box<[AtomicPtr<Slot>]>,
++}
++
++// The raw pointers above are owned by the shard and only reachable through
++// atomics with acquire/release publication; the mutex protects publication.
++unsafe impl Send for Shard {}
++unsafe impl Sync for Shard {}
++
++impl Shard {
++    fn new() -> Self {
++        Shard {
++            grow: Mutex::new(ShardGrow {
++                key_map: HashMap::new(),
++                keys: Vec::new(),
++                pages: Vec::new(),
++                retired: Vec::new(),
++            }),
++            pool: AtomicU64::new(0),
++            buckets: (0..BUCKETS)
++                .map(|_| AtomicPtr::new(ptr::null_mut()))
++                .collect(),
++            pages: (0..MAX_PAGES)
++                .map(|_| AtomicPtr::new(ptr::null_mut()))
++                .collect(),
++        }
++    }
++
++    #[inline]
++    fn slot(&self, idx: usize) -> *mut Slot {
++        let page = self.pages[idx / PAGE_SLOTS].load(Ordering::Acquire);
++        debug_assert!(!page.is_null());
++        unsafe { page.add(idx % PAGE_SLOTS) }
++    }
++
++    #[inline]
++    fn bucket_of(hash: u64) -> usize {
++        ((hash >> 8) as usize) & (BUCKETS - 1)
++    }
++
++    fn lookup(&self, key: u64, hash: u64) -> *mut KeyState {
++        let mut p = self.buckets[Self::bucket_of(hash)].load(Ordering::Acquire);
++        while !p.is_null() {
++            let ks = unsafe { &*p };
++            if ks.key == key {
++                return p;
++            }
++            p = ks.bucket_next.load(Ordering::Acquire);
++        }
++        ptr::null_mut()
++    }
++
++    fn key_state(&self, key: u64, hash: u64, grow: &mut ShardGrow) -> *mut KeyState {
++        if let Some(&p) = grow.key_map.get(&key) {
++            return p;
++        }
++        let ks = KeyState::new(key);
++        let old = self.buckets[Self::bucket_of(hash)].load(Ordering::Relaxed);
++        unsafe {
++            (*ks).bucket_next.store(old, Ordering::Relaxed);
++        }
++        self.buckets[Self::bucket_of(hash)].store(ks, Ordering::Release);
++        grow.key_map.insert(key, ks);
++        grow.keys.push(ks);
++        ks
++    }
++
++    fn add_page(&self, grow: &mut ShardGrow) {
++        let page_index = grow.pages.len();
++        assert!(
++            page_index < MAX_PAGES,
++            "cue-waker: shard slot capacity exhausted"
++        );
++        let mut slots: Vec<Slot> = Vec::with_capacity(PAGE_SLOTS);
++        for _ in 0..PAGE_SLOTS {
++            slots.push(Slot::new());
++        }
++        let base = Box::into_raw(slots.into_boxed_slice()) as *mut Slot;
++        self.pages[page_index].store(base, Ordering::Release);
++        grow.pages.push(base);
++
++        // Publish the whole page as one pool chain. Slots start at generation 0.
++        let first = page_index * PAGE_SLOTS;
++        loop {
++            let head = self.pool.load(Ordering::Acquire);
++            for j in 0..PAGE_SLOTS - 1 {
++                unsafe {
++                    (*base.add(j))
++                        .next
++                        .store(pack(first + j + 1, 0), Ordering::Relaxed);
++                }
++            }
++            unsafe {
++                (*base.add(PAGE_SLOTS - 1))
++                    .next
++                    .store(head, Ordering::Relaxed);
++            }
++            if self
++                .pool
++                .compare_exchange(head, pack(first, 0), Ordering::Release, Ordering::Relaxed)
++                .is_ok()
++            {
++                break;
++            }
++        }
++    }
++
++    fn alloc_slot(&self, grow: &mut ShardGrow) -> (usize, *mut Slot) {
++        loop {
++            let head = self.pool.load(Ordering::Acquire);
++            if head == 0 {
++                self.add_page(grow);
++                continue;
++            }
++            let (idx, tag) = unpack(head);
++            let slot = self.slot(idx);
++            let next = unsafe { (*slot).next.load(Ordering::Acquire) };
++            if self
++                .pool
++                .compare_exchange_weak(head, next, Ordering::AcqRel, Ordering::Acquire)
++                .is_ok()
++            {
++                let st = unsafe { (*slot).state.load(Ordering::Relaxed) };
++                debug_assert_eq!((st >> 2) & GEN_MASK, tag);
++                return (idx, slot);
++            }
++        }
++    }
++
++    fn release_slot(&self, idx: usize, slot: *mut Slot, generation: u64) {
++        let next_gen = generation.wrapping_add(1);
++        unsafe {
++            // Make the slot FREE and stamp the next generation before the
++            // tagged pointer is pushed: a stale claim sees a different tag.
++            (*slot)
++                .state
++                .store(state_of(next_gen, FREE), Ordering::Release);
++            loop {
++                let head = self.pool.load(Ordering::Acquire);
++                (*slot).next.store(head, Ordering::Relaxed);
++                if self
++                    .pool
++                    .compare_exchange_weak(
++                        head,
++                        pack(idx, next_gen),
++                        Ordering::Release,
++                        Ordering::Acquire,
++                    )
++                    .is_ok()
++                {
++                    break;
++                }
++            }
++        }
++    }
+ }
+ 
+-struct Inner {
+-    slots: Vec<Slot>,
+-    queues: HashMap<u64, VecDeque<(usize, u64)>>,
++impl Drop for Shard {
++    fn drop(&mut self) {
++        let Ok(grow) = self.grow.get_mut() else {
++            return;
++        };
++        for &p in &grow.retired {
++            unsafe {
++                drop(Box::from_raw(p));
++            }
++        }
++        for &p in &grow.keys {
++            unsafe {
++                drop(Box::from_raw((*p).array.load(Ordering::Relaxed)));
++                drop(Box::from_raw(p));
++            }
++        }
++        for &base in &grow.pages {
++            unsafe {
++                drop(Box::from_raw(ptr::slice_from_raw_parts_mut(
++                    base, PAGE_SLOTS,
++                )));
++            }
++        }
++    }
+ }
+ 
+ /// Wait registry shared by every task of the Cue runtime.
+ pub struct Registry {
+-    inner: Mutex<Inner>,
++    shards: Box<[Shard]>,
+ }
+ 
+ impl Default for Registry {
+@@ -59,95 +325,151 @@ impl Default for Registry {
+ impl Registry {
+     /// Creates an empty registry.
+     pub fn new() -> Self {
++        let shards: Vec<Shard> = (0..SHARDS).map(|_| Shard::new()).collect();
+         Registry {
+-            inner: Mutex::new(Inner {
+-                slots: Vec::new(),
+-                queues: HashMap::new(),
+-            }),
++            shards: shards.into_boxed_slice(),
+         }
+     }
+ 
++    #[inline]
++    fn shard_for(&self, key: u64) -> (&Shard, u64) {
++        let hash = mix(key);
++        (&self.shards[(hash & (SHARDS as u64 - 1)) as usize], hash)
++    }
++
+     /// Registers a waiter for `key` and returns its ticket.
+     ///
+     /// The registration becomes visible before this call returns.
+     pub fn register(&self, key: u64, waker: Waker) -> Ticket {
+-        let mut inner = self.inner.lock().unwrap();
+-        // Linear scan of the free-slot table: the first free slot wins.
+-        let mut free_index = None;
+-        for (i, slot) in inner.slots.iter().enumerate() {
+-            if slot.state == FREE {
+-                free_index = Some(i);
+-                break;
+-            }
++        let (shard, hash) = self.shard_for(key);
++        let mut grow = shard.grow.lock().unwrap();
++        let ks_ptr = shard.key_state(key, hash, &mut grow);
++        let ks = unsafe { &*ks_ptr };
++        let (idx, slot) = shard.alloc_slot(&mut grow);
++        let generation = unsafe { (*slot).state.load(Ordering::Relaxed) >> 2 };
++        unsafe {
++            *(*slot).waker.get() = Some(waker);
++            (*slot)
++                .state
++                .store(state_of(generation, WAITING), Ordering::Release);
+         }
+-        let index = match free_index {
+-            Some(i) => {
+-                let slot = &mut inner.slots[i];
+-                slot.key = key;
+-                slot.generation = slot.generation.wrapping_add(1);
+-                slot.state = WAITING;
+-                slot.waker = Some(waker);
+-                i
+-            }
+-            None => {
+-                let index = inner.slots.len();
+-                inner.slots.push(Slot {
+-                    key,
+-                    generation: 1,
+-                    state: WAITING,
+-                    waker: Some(waker),
+-                });
+-                index
++
++        // Publish the queue entry. If the table is full it is replaced by a
++        // copy of twice the capacity; readers of the old table stay valid.
++        let arr_ptr = ks.array.load(Ordering::Relaxed);
++        let mut arr = unsafe { &mut *arr_ptr };
++        let mut len = arr.len.load(Ordering::Relaxed) as usize;
++        if len == arr.cap {
++            let new_ptr = EntryArray::new(arr.cap * 2);
++            let new_arr = unsafe { &mut *new_ptr };
++            for i in 0..len {
++                new_arr.slots[i].store(arr.slots[i].load(Ordering::Relaxed), Ordering::Relaxed);
+             }
+-        };
+-        let generation = inner.slots[index].generation;
+-        inner
+-            .queues
+-            .entry(key)
+-            .or_default()
+-            .push_back((index, generation));
+-        Ticket::new(key, index, generation)
++            new_arr.len.store(len as u32, Ordering::Release);
++            ks.array.store(new_ptr, Ordering::Release);
++            grow.retired.push(arr_ptr);
++            arr = new_arr;
++        }
++        arr.slots[len].store(pack(idx, generation), Ordering::Release);
++        len += 1;
++        arr.len.store(len as u32, Ordering::Release);
++        drop(grow);
++
++        Ticket {
++            key,
++            index: idx,
++            generation,
++        }
+     }
+ 
+     /// Wakes at most one live waiter for `key`.
+     pub fn wake_one(&self, key: u64) -> bool {
+-        let mut inner = self.inner.lock().unwrap();
+-        let mut waker = None;
+-        let Inner { slots, queues } = &mut *inner;
+-        if let Some(queue) = queues.get_mut(&key) {
+-            while let Some((index, generation)) = queue.pop_front() {
+-                let slot = &mut slots[index];
+-                if slot.generation == generation && slot.state == WAITING {
+-                    waker = slot.waker.take();
+-                    slot.state = FREE;
+-                    slot.generation = slot.generation.wrapping_add(1);
+-                    break;
++        let (shard, hash) = self.shard_for(key);
++        let ks_ptr = shard.lookup(key, hash);
++        if ks_ptr.is_null() {
++            return false;
++        }
++        let ks = unsafe { &*ks_ptr };
++        loop {
++            let arr = unsafe { &*ks.array.load(Ordering::Acquire) };
++            let len = arr.len.load(Ordering::Acquire);
++            let cur = ks.cursor.load(Ordering::Acquire);
++            if cur >= len {
++                // A registration may have appended right after our first load.
++                let arr2 = unsafe { &*ks.array.load(Ordering::Acquire) };
++                if cur >= arr2.len.load(Ordering::Acquire) {
++                    return false;
+                 }
++                continue;
+             }
+-        }
+-        drop(inner);
+-        match waker {
+-            Some(w) => {
+-                w.wake();
+-                true
++            if ks
++                .cursor
++                .compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire)
++                .is_err()
++            {
++                continue;
++            }
++            let raw = arr.slots[cur as usize].load(Ordering::Acquire);
++            if raw == 0 {
++                continue;
++            }
++            let (idx, tag) = unpack(raw);
++            let slot = shard.slot(idx);
++            let st = unsafe { (*slot).state.load(Ordering::Acquire) };
++            let generation = st >> 2;
++            if (generation & GEN_MASK) != tag || (st & 3) as u8 != WAITING {
++                continue;
++            }
++            // The linearization point: only the thread that moves this exact
++            // (slot, generation) from WAITING to WOKEN owns the waker.
++            let expected = state_of(generation, WAITING);
++            let claimed = state_of(generation, WOKEN);
++            if unsafe {
++                (*slot).state.compare_exchange(
++                    expected,
++                    claimed,
++                    Ordering::AcqRel,
++                    Ordering::Acquire,
++                )
++            }
++            .is_err()
++            {
++                continue;
++            }
++            let waker = unsafe { (*(*slot).waker.get()).take() };
++            shard.release_slot(idx, slot, generation);
++            match waker {
++                Some(w) => {
++                    w.wake();
++                    return true;
++                }
++                None => return false,
+             }
+-            None => false,
+         }
+     }
+ 
+     /// Cancels a live ticket. Returns `true` only when the ticket was live.
+     pub fn cancel(&self, ticket: Ticket) -> bool {
+-        let mut inner = self.inner.lock().unwrap();
+-        let Some(slot) = inner.slots.get_mut(ticket.index) else {
++        let (shard, _) = self.shard_for(ticket.key);
++        let slot = shard.slot(ticket.index);
++        let st = unsafe { (*slot).state.load(Ordering::Acquire) };
++        let generation = st >> 2;
++        if generation != ticket.generation || (st & 3) as u8 != WAITING {
+             return false;
+-        };
+-        if slot.key != ticket.key || slot.generation != ticket.generation || slot.state != WAITING {
++        }
++        let expected = state_of(generation, WAITING);
++        let cancelled = state_of(generation, CANCELLED);
++        if unsafe {
++            (*slot)
++                .state
++                .compare_exchange(expected, cancelled, Ordering::AcqRel, Ordering::Acquire)
++        }
++        .is_err()
++        {
+             return false;
+         }
+-        let waker = slot.waker.take();
+-        slot.state = FREE;
+-        slot.generation = slot.generation.wrapping_add(1);
+-        drop(inner);
++        let waker = unsafe { (*(*slot).waker.get()).take() };
++        shard.release_slot(ticket.index, slot, generation);
+         drop(waker);
+         true
+     }
+diff --git b/tests/contract.rs b/tests/contract.rs
+new file mode 100644
+index 0000000..b98235f
+--- /dev/null
++++ b/tests/contract.rs
+@@ -0,0 +1,284 @@
++//! Contract and concurrency tests for the Cue wait registry.
++//!
++//! Every test only uses the public API (register / wake_one / cancel) with
++//! hand-built wakers, so the whole file runs on any conforming Registry.
++
++use std::sync::atomic::{AtomicUsize, Ordering};
++use std::sync::mpsc;
++use std::sync::{Arc, Barrier};
++use std::task::{RawWaker, RawWakerVTable, Waker};
++use std::thread;
++use std::time::{Duration, Instant};
++
++use cue_waker::Registry;
++
++fn counting_waker(counter: Arc<AtomicUsize>) -> Waker {
++    unsafe fn clone(ptr: *const ()) -> RawWaker {
++        let arc = Arc::from_raw(ptr as *const AtomicUsize);
++        let cloned = Arc::clone(&arc);
++        std::mem::forget(arc);
++        RawWaker::new(Arc::into_raw(cloned) as *const (), &VTABLE)
++    }
++    unsafe fn wake(ptr: *const ()) {
++        let arc = Arc::from_raw(ptr as *const AtomicUsize);
++        arc.fetch_add(1, Ordering::SeqCst);
++    }
++    unsafe fn wake_by_ref(ptr: *const ()) {
++        let arc = Arc::from_raw(ptr as *const AtomicUsize);
++        arc.fetch_add(1, Ordering::SeqCst);
++        std::mem::forget(arc);
++    }
++    unsafe fn drop_waker(ptr: *const ()) {
++        drop(Arc::from_raw(ptr as *const AtomicUsize));
++    }
++    static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, wake, wake_by_ref, drop_waker);
++    let data = Arc::into_raw(counter) as *const ();
++    unsafe { Waker::from_raw(RawWaker::new(data, &VTABLE)) }
++}
++
++struct Reentrant {
++    registry: Registry,
++    key: u64,
++    calls: AtomicUsize,
++    inner_wakes: Arc<AtomicUsize>,
++}
++
++fn reentrant_waker(ctx: Arc<Reentrant>) -> Waker {
++    unsafe fn clone(ptr: *const ()) -> RawWaker {
++        let arc = Arc::from_raw(ptr as *const Reentrant);
++        let cloned = Arc::clone(&arc);
++        std::mem::forget(arc);
++        RawWaker::new(Arc::into_raw(cloned) as *const (), &REENTRANT_VTABLE)
++    }
++    unsafe fn wake(ptr: *const ()) {
++        let ctx = Arc::from_raw(ptr as *const Reentrant);
++        ctx.calls.fetch_add(1, Ordering::SeqCst);
++        // Re-enter register, cancel and wake_one on the same key while the
++        // outer wake_one is still on the stack.
++        let ticket = ctx
++            .registry
++            .register(ctx.key, counting_waker(ctx.inner_wakes.clone()));
++        assert!(ctx.registry.cancel(ticket));
++        let inner = ctx
++            .registry
++            .register(ctx.key, counting_waker(ctx.inner_wakes.clone()));
++        assert!(ctx.registry.wake_one(ctx.key));
++        std::hint::black_box(inner);
++    }
++    unsafe fn wake_by_ref(ptr: *const ()) {
++        let ctx = Arc::from_raw(ptr as *const Reentrant);
++        ctx.calls.fetch_add(1, Ordering::SeqCst);
++        std::mem::forget(ctx);
++    }
++    unsafe fn drop_waker(ptr: *const ()) {
++        drop(Arc::from_raw(ptr as *const Reentrant));
++    }
++    static REENTRANT_VTABLE: RawWakerVTable =
++        RawWakerVTable::new(clone, wake, wake_by_ref, drop_waker);
++    let data = Arc::into_raw(ctx) as *const ();
++    unsafe { Waker::from_raw(RawWaker::new(data, &REENTRANT_VTABLE)) }
++}
++
++#[test]
++fn wake_one_matches_registrations_one_to_one() {
++    let registry = Registry::new();
++    assert!(
++        !registry.wake_one(5),
++        "empty registry must not report a wake"
++    );
++
++    let counters: Vec<Arc<AtomicUsize>> = (0..5).map(|_| Arc::new(AtomicUsize::new(0))).collect();
++    for counter in &counters {
++        registry.register(5, counting_waker(counter.clone()));
++    }
++    for i in 0..5 {
++        assert!(registry.wake_one(5));
++        let woken: Vec<usize> = counters.iter().map(|c| c.load(Ordering::SeqCst)).collect();
++        assert_eq!(
++            woken.iter().sum::<usize>(),
++            i + 1,
++            "one wake call per wake_one"
++        );
++        assert!(
++            woken.iter().all(|&n| n <= 1),
++            "a waiter must never be woken twice"
++        );
++    }
++    assert!(!registry.wake_one(5));
++
++    // waiters on other keys are never touched
++    let a = Arc::new(AtomicUsize::new(0));
++    let b = Arc::new(AtomicUsize::new(0));
++    registry.register(10, counting_waker(a.clone()));
++    registry.register(20, counting_waker(b.clone()));
++    assert!(registry.wake_one(20));
++    assert_eq!(b.load(Ordering::SeqCst), 1);
++    assert_eq!(a.load(Ordering::SeqCst), 0);
++    assert!(registry.wake_one(10));
++    assert_eq!(a.load(Ordering::SeqCst), 1);
++}
++
++#[test]
++fn cancel_revokes_only_a_live_ticket() {
++    let registry = Registry::new();
++    let first = Arc::new(AtomicUsize::new(0));
++    let second = Arc::new(AtomicUsize::new(0));
++    let t1 = registry.register(9, counting_waker(first.clone()));
++    let t2 = registry.register(9, counting_waker(second.clone()));
++
++    assert!(registry.cancel(t1));
++    assert!(!registry.cancel(t1), "cancel must succeed at most once");
++    assert_eq!(first.load(Ordering::SeqCst), 0, "cancel must not wake");
++
++    assert!(registry.wake_one(9), "the second waiters stays wakeable");
++    assert_eq!(second.load(Ordering::SeqCst), 1);
++    assert_eq!(first.load(Ordering::SeqCst), 0);
++    assert!(!registry.wake_one(9));
++    assert!(!registry.cancel(t2), "a woken ticket is no longer live");
++}
++
++#[test]
++fn cancel_and_wake_one_race_has_exactly_one_winner() {
++    let registry = Arc::new(Registry::new());
++    for round in 0..400u64 {
++        let key = 100 + (round % 8);
++        let counter = Arc::new(AtomicUsize::new(0));
++        let ticket = registry.register(key, counting_waker(counter.clone()));
++        let barrier = Arc::new(Barrier::new(8));
++        let mut handles = Vec::new();
++        for racer in 0..8 {
++            let reg = Arc::clone(&registry);
++            let bar = Arc::clone(&barrier);
++            handles.push(thread::spawn(move || {
++                bar.wait();
++                if racer < 4 {
++                    reg.cancel(ticket)
++                } else {
++                    reg.wake_one(key)
++                }
++            }));
++        }
++        let results: Vec<bool> = handles.into_iter().map(|h| h.join().unwrap()).collect();
++        let winners = results.iter().filter(|&&won| won).count();
++        assert_eq!(
++            winners, 1,
++            "round {round}: exactly one racer must win, results were {results:?}"
++        );
++        let wake_won = results[4..].iter().any(|&won| won);
++        let wakes = counter.load(Ordering::SeqCst);
++        assert!(
++            wakes <= 1,
++            "round {round}: a waiter was woken {wakes} times"
++        );
++        assert_eq!(
++            wakes,
++            usize::from(wake_won),
++            "round {round}: wake count must match wake_one results"
++        );
++    }
++}
++
++#[test]
++fn stale_tickets_never_affect_reused_slots() {
++    let registry = Registry::new();
++    let key = 77u64;
++    let mut stale = Vec::new();
++    for _ in 0..64 {
++        let counter = Arc::new(AtomicUsize::new(0));
++        let ticket = registry.register(key, counting_waker(counter));
++        assert!(registry.cancel(ticket));
++        stale.push(ticket);
++    }
++    for round in 0..256usize {
++        let counter = Arc::new(AtomicUsize::new(0));
++        let live = registry.register(key, counting_waker(counter.clone()));
++        let old = stale[round % stale.len()];
++        assert!(
++            !registry.cancel(old),
++            "round {round}: a stale ticket cancelled a live waiter"
++        );
++        assert_eq!(counter.load(Ordering::SeqCst), 0);
++        assert!(
++            registry.wake_one(key),
++            "round {round}: live waiter must wake"
++        );
++        assert_eq!(counter.load(Ordering::SeqCst), 1);
++        assert!(!registry.cancel(live));
++        assert!(!registry.cancel(old));
++    }
++}
++
++#[test]
++fn reentrant_waker_does_not_deadlock() {
++    let ctx = Arc::new(Reentrant {
++        registry: Registry::new(),
++        key: 42,
++        calls: AtomicUsize::new(0),
++        inner_wakes: Arc::new(AtomicUsize::new(0)),
++    });
++    let outer = ctx.registry.register(42, reentrant_waker(Arc::clone(&ctx)));
++    let (tx, rx) = mpsc::channel();
++    let worker = Arc::clone(&ctx);
++    thread::spawn(move || {
++        let woke = worker.registry.wake_one(42);
++        let _ = tx.send(woke);
++    });
++    let woke = rx
++        .recv_timeout(Duration::from_secs(10))
++        .expect("reentrant waker deadlocked");
++    assert!(woke, "outer waiter must be woken");
++    assert_eq!(ctx.calls.load(Ordering::SeqCst), 1);
++    assert_eq!(ctx.inner_wakes.load(Ordering::SeqCst), 1);
++    assert!(!ctx.registry.cancel(outer));
++
++    let probe = Arc::new(AtomicUsize::new(0));
++    let ticket = ctx.registry.register(42, counting_waker(probe.clone()));
++    assert!(ctx.registry.wake_one(42));
++    assert_eq!(probe.load(Ordering::SeqCst), 1);
++    assert!(!ctx.registry.cancel(ticket));
++}
++
++#[test]
++fn multi_key_isolation_and_million_round_stress() {
++    // A wake for one key never touches a waiter registered on another key.
++    let registry = Registry::new();
++    let idle = Arc::new(AtomicUsize::new(0));
++    let idle_ticket = registry.register(2, counting_waker(idle.clone()));
++    assert!(!registry.wake_one(1));
++    assert_eq!(idle.load(Ordering::SeqCst), 0);
++    assert!(registry.cancel(idle_ticket));
++
++    const THREADS: usize = 8;
++    const ROUNDS: usize = 125_000;
++    let registry = Arc::new(Registry::new());
++    let started = Instant::now();
++    let mut handles = Vec::new();
++    for thread in 0..THREADS {
++        let reg = Arc::clone(&registry);
++        handles.push(thread::spawn(move || {
++            let key = 0x1000_0000u64 + thread as u64;
++            let counter = Arc::new(AtomicUsize::new(0));
++            let waker = counting_waker(counter.clone());
++            let mut wakes = 0usize;
++            for _ in 0..ROUNDS {
++                let ticket = reg.register(key, waker.clone());
++                if reg.wake_one(key) {
++                    wakes += 1;
++                }
++                std::hint::black_box(ticket);
++            }
++            assert_eq!(wakes, ROUNDS);
++            counter.load(Ordering::SeqCst)
++        }));
++    }
++    let mut total = 0usize;
++    for handle in handles {
++        total += handle.join().unwrap();
++    }
++    let elapsed = started.elapsed();
++    assert_eq!(total, THREADS * ROUNDS, "no wake may be lost or duplicated");
++    assert!(
++        elapsed < Duration::from_secs(120),
++        "stress took {elapsed:?}"
++    );
++}
